@@ -935,6 +935,7 @@ $(document).ready(function () {
         syncBodyToggleButton();
         // Earth-only, so its tooltip and enabled state change with the body.
         updateTerrainPreviewButton();
+        if (window.syncLocateButton) window.syncLocateButton();
     }
 
     applyBasemap();
@@ -2477,6 +2478,15 @@ $(document).ready(function () {
                 note: terrainNote
             };
         }
+        if (btn.id === 'locate-btn') {
+            return {
+                name: mapText('map_tool_locate', 'My location'),
+                desc: mapText('map_tool_locate_desc', 'Marks where you are with a blue dot.'),
+                note: currentBody !== 'earth'
+                    ? mapText('map_tool_terrain_earth_only', 'Only available on Earth.')
+                    : locateNote
+            };
+        }
         if (btn.id === 'body-toggle-btn') {
             var bodyName = mapText('body_' + currentBody,
                 currentBody.charAt(0).toUpperCase() + currentBody.slice(1));
@@ -2982,6 +2992,93 @@ $(document).ready(function () {
 
         _bodyToggleBtn = btn;
         syncBodyToggleButton();
+    })();
+
+    // Locate button: a blue dot with a circle as wide as the device's own
+    // accuracy, so a rough fix (Wi-Fi, IP) does not pass for an exact one.
+    var locateNote = '';
+    (function addLocateButton() {
+        var drawContainer = document.querySelector('.leaflet-draw');
+        if (!drawContainer) return;
+
+        var section = L.DomUtil.create('div', 'leaflet-draw-section', drawContainer);
+        var bar = L.DomUtil.create('div', 'leaflet-draw-toolbar leaflet-bar', section);
+        var btn = L.DomUtil.create('a', 'leaflet-draw-edit-locate', bar);
+        btn.href = '#';
+        btn.id = 'locate-btn';
+
+        var dot = null;
+        var ring = null;
+        var waiting = false;
+        var noteTimer = null;
+
+        function setNote(text, ms) {
+            clearTimeout(noteTimer);
+            locateNote = text;
+            refreshToolLabel(btn);
+            if (ms) noteTimer = setTimeout(function () { setNote(''); }, ms);
+        }
+
+        function clearDot() {
+            if (dot) map.removeLayer(dot);
+            if (ring) map.removeLayer(ring);
+            dot = ring = null;
+            setNote('');
+        }
+
+        function finish() {
+            waiting = false;
+            btn.classList.toggle('disabled', currentBody !== 'earth');
+        }
+
+        function onFix(pos) {
+            finish();
+            if (currentBody !== 'earth') return;
+            var at = L.latLng(pos.coords.latitude, pos.coords.longitude);
+            var metres = Math.max(pos.coords.accuracy || 0, 1);
+            clearDot();
+            ring = L.circle(at, {
+                radius: metres, color: '#1a73e8', weight: 1, opacity: 0.6,
+                fillColor: '#1a73e8', fillOpacity: 0.15, interactive: false
+            }).addTo(map);
+            dot = L.circleMarker(at, {
+                radius: 8, color: '#fff', weight: 3, opacity: 1,
+                fillColor: '#1a73e8', fillOpacity: 1, interactive: false
+            }).addTo(map);
+            map.fitBounds(ring.getBounds(), { maxZoom: 17 });
+            setNote(mapText('map_tool_locate_accuracy', 'Accuracy: ±{m} m').replace('{m}', Math.round(metres)));
+        }
+
+        function onError(err) {
+            finish();
+            var msg = err && err.code === 1
+                ? mapText('map_tool_locate_denied', 'Location access was denied.')
+                : err && err.code === 3
+                    ? mapText('map_tool_locate_timeout', 'Locating took too long. Try again.')
+                    : mapText('map_tool_locate_unavailable', 'Your location could not be determined.');
+            setNote(msg, 6000);
+        }
+
+        L.DomEvent
+            .on(btn, 'mousedown dblclick', L.DomEvent.stopPropagation)
+            .on(btn, 'click', L.DomEvent.stop)
+            .on(btn, 'click', function () {
+                if (waiting || currentBody !== 'earth') return;
+                if (!navigator.geolocation) return onError(null);
+                waiting = true;
+                btn.classList.add('disabled');
+                setNote(mapText('map_tool_locate_wait', 'Locating...'));
+                navigator.geolocation.getCurrentPosition(onFix, onError, {
+                    enableHighAccuracy: true, timeout: 15000, maximumAge: 0
+                });
+            });
+
+        window.syncLocateButton = function () {
+            if (currentBody !== 'earth') clearDot();
+            btn.classList.toggle('disabled', currentBody !== 'earth' || waiting);
+            refreshToolLabel(btn);
+        };
+        window.syncLocateButton();
     })();
 
     // Leaflet.draw's own buttons came with English titles; every button is
